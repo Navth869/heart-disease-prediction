@@ -1,0 +1,5 @@
+model,cv_auc_mean,cv_auc_std,test_accuracy,test_precision,test_recall,test_f1,test_auc,test_brier,oof_brier
+Deep Ensemble (5 nets),0.898,0.068,0.883,0.889,0.857,0.873,0.941,0.103,0.132
+Single Deep Net,0.89,0.058,0.867,0.857,0.857,0.857,0.953,0.093,0.138
+Logistic Regression,0.89,0.069,0.85,0.852,0.821,0.836,0.951,0.092,0.136
+Neural Network (MLP),0.846,0.078,0.8,0.808,0.75,0.778,0.924,0.113,0.188
