@@ -47,10 +47,16 @@ class TabularNet(nn.Module):
 
 
 def to_tensors(X, mean, std):
-    x_num = torch.tensor(((X[NUMERIC] - mean) / std).values, dtype=torch.float32)
-    x_cat = torch.tensor(np.column_stack(
-        [X[c].map({v: i for i, v in enumerate(CODES[c])}).values for c in CATEGORICAL]),
-        dtype=torch.long)
+    safe_std = std.where(std > 0, 1.0).fillna(1.0)
+    x_num = torch.tensor(((X[NUMERIC] - mean) / safe_std).values, dtype=torch.float32)
+    cat_cols = []
+    for c in CATEGORICAL:
+        mapped = X[c].map({v: i for i, v in enumerate(CODES[c])})
+        if mapped.isna().any():
+            bad = X.loc[mapped.isna(), c].tolist()
+            raise ValueError(f"Invalid or missing categorical code(s) in {c!r}: {bad}")
+        cat_cols.append(mapped.to_numpy(dtype=np.int64))
+    x_cat = torch.tensor(np.column_stack(cat_cols), dtype=torch.long)
     return x_num, x_cat
 
 
@@ -66,7 +72,9 @@ def train_member(X, y, seed, max_epochs=500, patience=30):
     net = TabularNet(len(NUMERIC))
     opt = torch.optim.AdamW(net.parameters(), lr=3e-3, weight_decay=1e-2)
     loss_fn = nn.BCEWithLogitsLoss()
-    best_loss, best_state, bad_epochs = float("inf"), None, 0
+    best_loss = float("inf")
+    best_state = {k: v.clone() for k, v in net.state_dict().items()}
+    bad_epochs = 0
     for _ in range(max_epochs):
         net.train()
         opt.zero_grad()
@@ -75,7 +83,7 @@ def train_member(X, y, seed, max_epochs=500, patience=30):
         net.eval()
         with torch.no_grad():
             val_loss = loss_fn(net(*val), y_val_t).item()
-        if val_loss < best_loss:
+        if np.isfinite(val_loss) and val_loss < best_loss:
             best_loss, best_state, bad_epochs = val_loss, {k: v.clone() for k, v in net.state_dict().items()}, 0
         else:
             bad_epochs += 1
@@ -106,10 +114,20 @@ def entropy(p):
 
 def referral_curve(y_true, prob, fractions):
     """Accuracy on the patients kept after referring the most uncertain fraction."""
-    order = np.argsort(entropy(prob))  # most certain first
-    y_true, pred = np.asarray(y_true)[order], (prob[order] >= 0.5).astype(int)
-    return [accuracy_score(y_true[: len(y_true) - int(round(f * len(y_true)))],
-                           pred[: len(y_true) - int(round(f * len(y_true)))]) for f in fractions]
+    y_arr = np.asarray(y_true)
+    p_arr = np.asarray(prob, dtype=float)
+    if len(y_arr) != len(p_arr) or len(y_arr) == 0:
+        raise ValueError("y_true and prob must be non-empty and the same length")
+    order = np.argsort(entropy(p_arr), kind="mergesort")  # most certain first
+    y_sorted = y_arr[order]
+    pred_sorted = (p_arr[order] >= 0.5).astype(int)
+    out = []
+    for f in fractions:
+        if not 0.0 <= f <= 1.0:
+            raise ValueError(f"referral fraction must be in [0, 1], got {f}")
+        keep = len(y_sorted) - int(round(f * len(y_sorted)))
+        out.append(float("nan") if keep <= 0 else accuracy_score(y_sorted[:keep], pred_sorted[:keep]))
+    return out
 
 
 def metrics(name, y_true, prob, cv_auc):
